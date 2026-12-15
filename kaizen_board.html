@@ -601,7 +601,7 @@ async function syncData(){
   try {
     const r = await fetch(GAS+'?action=getAll');
     const d = await r.json();
-    if(d.success){ items=d.items; tasks=d.tasks; saveAll(); computeAgenda(); computeChanges(); computePrevMt(); renderLeft(); renderDash(); setSt('ok'); toast('同期完了','ok'); }
+    if(d.success){ items=d.items; tasks=d.tasks; saveAll(); computeAgenda(); computeChanges(); if(!prevMtManual) prevMtDate=''; computePrevMt(); renderLeft(); renderDash(); setSt('ok'); toast('同期完了','ok'); }
     else{ setSt('off'); toast('同期エラー','err'); }
   } catch{ setSt('off'); toast('接続エラー','err'); }
 }
@@ -643,7 +643,7 @@ function updateFBtns(){
 }
 
 // ===== 前回MTハイライト =====
-let highlightPrev=true, prevMtDate='', prevItems=new Set(), reviewOpen=true, mtDates=[];
+let highlightPrev=true, prevMtDate='', prevMtManual=false, prevItems=new Set(), reviewOpen=true, mtDates=[];
 function computePrevMt(){
   const re=/\[(\d{4}-\d{2}-\d{2})\]/g;
   const set=new Set();
@@ -662,7 +662,7 @@ function applyReviewDate(){
   updatePrevBtn();
 }
 function setReviewDate(d){
-  prevMtDate=d; applyReviewDate(); renderLeft();
+  prevMtDate=d; prevMtManual=true; applyReviewDate(); renderLeft();
   if(curMemoRef()) renderTaskMemo();
 }
 function updatePrevBtn(){
