@@ -648,18 +648,22 @@ function computePrevMt(){
   const re=/\[(\d{4}-\d{2}-\d{2})\]/g;
   const set=new Set();
   tasks.forEach(t=>{ if(!t.memo) return; let m; re.lastIndex=0; while((m=re.exec(t.memo))) set.add(m[1]); });
+  items.forEach(it=>{ if(!it.memo) return; let m; re.lastIndex=0; while((m=re.exec(it.memo))) set.add(m[1]); });
   mtDates=[...set].sort().reverse();   // 新しい順
   if(!prevMtDate || mtDates.indexOf(prevMtDate)<0) prevMtDate=mtDates[0]||''; // 既定は最新MT
   applyReviewDate();
 }
 function applyReviewDate(){
   prevItems=new Set();
-  if(prevMtDate) tasks.forEach(t=>{ if(t.memo && t.memo.indexOf('['+prevMtDate+']')>=0) prevItems.add(t.item_id); });
+  if(prevMtDate){
+    tasks.forEach(t=>{ if(t.memo && t.memo.indexOf('['+prevMtDate+']')>=0) prevItems.add(t.item_id); });
+    items.forEach(it=>{ if(it.memo && it.memo.indexOf('['+prevMtDate+']')>=0) prevItems.add(it.item_id); });
+  }
   updatePrevBtn();
 }
 function setReviewDate(d){
   prevMtDate=d; applyReviewDate(); renderLeft();
-  if(mtMode==='task' && selTaskId) renderTaskMemo(selTaskId);
+  if(curMemoRef()) renderTaskMemo();
 }
 function updatePrevBtn(){
   const b=document.getElementById('btnPrev'); if(!b) return;
@@ -724,6 +728,7 @@ function renderLeft(){
         <span class="dpill">${item.dept}<\/span>
         ${isPrev?'<span class="prevbadge">前回MT<\/span>':''}
         ${hasChg?'<span class="chgdot" title="前回から変更あり">🔔<\/span>':''}
+        ${(item.memo&&item.memo.trim())?'<span style="font-size:12px" title="項目の議事録あり">📝<\/span>':''}
         <div class="itwrap">
           <div class="ititle">${esc(item.item_name)}<\/div>
           ${item.goal?`<div class="igoal">▶ ${esc(item.goal)}<\/div>`:''}
@@ -745,7 +750,8 @@ function renderLeft(){
     const chips=mtDates.map(d=>`<button class="rvchip ${d===prevMtDate?'on':''}" onclick="event.stopPropagation();setReviewDate('${d}')">${d}<\/button>`).join('');
     let body='';
     pis.forEach(it=>{
-      const nts=tasks.filter(t=>t.item_id===it.item_id).map(t=>{const nt=prevNote(t.memo);return nt?`<div class="rvnote">・<b>${esc(t.task_content)}<\/b>：${esc(nt)}<\/div>`:'';}).join('');
+      const inote=prevNote(it.memo);
+      const nts=(inote?`<div class="rvnote">・<b>項目全体<\/b>：${esc(inote)}<\/div>`:'')+tasks.filter(t=>t.item_id===it.item_id).map(t=>{const nt=prevNote(t.memo);return nt?`<div class="rvnote">・<b>${esc(t.task_content)}<\/b>：${esc(nt)}<\/div>`:'';}).join('');
       body+=`<div class="rvitem" onclick="clickItem('${it.item_id}')"><div class="rvname"><span class="rvnum">${it.item_num}<\/span><span class="rvdept">${it.dept}<\/span>${esc(it.item_name)}<\/div>${nts||'<div class="rvempty">（この項目のタスクにこの日のメモなし）<\/div>'}<\/div>`;
     });
     if(!pis.length) body='<div class="rvempty" style="padding:8px 10px">この日の議事録はありません<\/div>';
@@ -894,15 +900,9 @@ let mtMode = 'item';
 let selTaskId = null;
 
 function confirmLeaveMemo(){
-  if(mtMode==='task' && selTaskId){
+  if((mtMode==='task' && selTaskId) || (mtMode==='item' && selId)){
     const el=document.getElementById('mtText');
     if(el && el.value.trim()) return confirm('入力中の議事録が未保存です。破棄して移動しますか？\n（保存する場合は「キャンセル」を押し、💾保存してください）');
-  }
-  if(mtMode==='item' && selId){
-    const el=document.getElementById('mtText');
-    const im=items.find(it=>it.item_id===selId);
-    const saved=(im&&im.memo)?im.memo:'';
-    if(el && el.value!==saved) return confirm('入力中の改善項目の議事録が未保存です。破棄して移動しますか？\n（保存する場合は「キャンセル」を押し、💾保存してください）');
   }
   return true;
 }
@@ -913,13 +913,18 @@ function switchToItemMode(fromUser){
   document.getElementById('taskBanner').style.display='none';
   document.getElementById('taskEditCard').style.display='none';
   document.getElementById('mtCardLabel').textContent='📝 改善項目の議事録';
-  const _im=items.find(it=>it.item_id===selId);
-  document.getElementById('mtText').value=(_im&&_im.memo)?_im.memo:'';
-  document.getElementById('mtHistory').style.display='none';
-  document.getElementById('mtNewLbl').style.display='none';
+  document.getElementById('mtText').value='';
   document.getElementById('mtText').className='mta';
-  document.getElementById('mtText').placeholder='改善項目全体への議事録・メモを入力してください。';
-  if(selId) renderExt(selId);
+  document.getElementById('mtText').placeholder='改善項目全体への今回の議事録を入力（💾保存で会議日とともに上の履歴へ追加されます）';
+  editingEntryIdx=-1;
+  if(selId){
+    document.getElementById('mtNewLbl').style.display='block';
+    renderTaskMemo();
+    renderExt(selId);
+  } else {
+    document.getElementById('mtHistory').style.display='none';
+    document.getElementById('mtNewLbl').style.display='none';
+  }
 }
 
 function clickTask(taskId){
@@ -999,17 +1004,34 @@ function parseMemo(memo){
   if(!memo) return [];
   const re=/\[(\d{4}-\d{2}-\d{2})\]\s*([\s\S]*?)(?=\s*\/\s*\[\d{4}-\d{2}-\d{2}\]|$)/g;
   const out=[]; let m;
+  // 先頭にある日付なしの記述（旧形式）も1件として残す（編集時に消えないように）
+  const first=memo.search(/\[\d{4}-\d{2}-\d{2}\]/);
+  if(first>0){ const head=memo.slice(0,first).replace(/\s*\/\s*$/,'').trim(); if(head) out.push({date:'', text:head}); }
   while((m=re.exec(memo))){ out.push({date:m[1], text:m[2].trim()}); }
   if(!out.length && memo.trim()) out.push({date:'', text:memo.trim()});
   return out;
 }
 // これまでの議事録（履歴）を表示（各行を編集・削除可能）
 let editingEntryIdx=-1;
-function renderTaskMemo(taskId){
+// 今開いている議事録の対象（タスク or 改善項目）
+function curMemoRef(){
+  if(mtMode==='task' && selTaskId){
+    const i=tasks.findIndex(x=>x.task_id===selTaskId); if(i<0) return null;
+    const id=selTaskId;
+    return {isTask:true, get:()=>tasks[i].memo||'', set:m=>{tasks[i].memo=m;}, push:m=>gp('updateTask',{task_id:id, memo:m})};
+  }
+  if(mtMode==='item' && selId){
+    const i=items.findIndex(x=>x.item_id===selId); if(i<0) return null;
+    const id=selId;
+    return {isTask:false, get:()=>items[i].memo||'', set:m=>{items[i].memo=m;}, push:m=>gp('updateItem',{item_id:id, memo:m})};
+  }
+  return null;
+}
+function renderTaskMemo(){
   const box=document.getElementById('mtHistory');
   if(!box) return;
-  const t=tasks.find(x=>x.task_id===taskId);
-  const entries=t?parseMemo(t.memo||''):[];
+  const ref=curMemoRef();
+  const entries=ref?parseMemo(ref.get()):[];
   box.style.display='block';
   if(!entries.length){ editingEntryIdx=-1; box.innerHTML='<div class="mh-empty">これまでの議事録はありません<\/div>'; return; }
   box.innerHTML='<div class="mh-title">これまでの議事録<\/div>'+entries.map((e,i)=>{
@@ -1025,29 +1047,29 @@ function cancelEditEntry(){ editingEntryIdx=-1; renderTaskMemo(selTaskId); }
 function rebuildMemo(entries){ return entries.filter(e=>e.text&&e.text.trim()).map(e=>e.date?('['+e.date+'] '+e.text.trim()):e.text.trim()).join(' / '); }
 function saveEntry(i){
   const ta=document.getElementById('mhEdit'+i); if(!ta) return;
-  const idx=tasks.findIndex(x=>x.task_id===selTaskId); if(idx<0) return;
-  const entries=parseMemo(tasks[idx].memo||'');
+  const ref=curMemoRef(); if(!ref) return;
+  const entries=parseMemo(ref.get());
   if(i<0 || i>=entries.length) return;
   entries[i].text=ta.value.trim();
   const newMemo=rebuildMemo(entries);
-  tasks[idx].memo=newMemo; saveAll(); editingEntryIdx=-1;
-  markSeen(selTaskId);
-  computePrevMt(); renderTaskMemo(selTaskId); renderExt(selId); renderLeft();
+  ref.set(newMemo); saveAll(); editingEntryIdx=-1;
+  if(ref.isTask) markSeen(selTaskId);
+  computePrevMt(); renderTaskMemo(); renderExt(selId); renderLeft();
   toast('議事録を更新しました','ok');
-  gp('updateTask',{task_id:selTaskId, memo:newMemo});
+  ref.push(newMemo);
 }
 function deleteEntry(i){
-  const idx=tasks.findIndex(x=>x.task_id===selTaskId); if(idx<0) return;
-  const entries=parseMemo(tasks[idx].memo||'');
+  const ref=curMemoRef(); if(!ref) return;
+  const entries=parseMemo(ref.get());
   if(i<0 || i>=entries.length) return;
   if(!confirm('この議事録（'+(entries[i].date||'日付なし')+'）を削除しますか？')) return;
   entries.splice(i,1);
   const newMemo=rebuildMemo(entries);
-  tasks[idx].memo=newMemo; saveAll(); editingEntryIdx=-1;
-  markSeen(selTaskId);
-  computePrevMt(); renderTaskMemo(selTaskId); renderExt(selId); renderLeft();
+  ref.set(newMemo); saveAll(); editingEntryIdx=-1;
+  if(ref.isTask) markSeen(selTaskId);
+  computePrevMt(); renderTaskMemo(); renderExt(selId); renderLeft();
   toast('議事録を削除しました','ok');
-  gp('updateTask',{task_id:selTaskId, memo:newMemo});
+  ref.push(newMemo);
 }
 
 function saveMemo(){
@@ -1055,10 +1077,17 @@ function saveMemo(){
     if(!selId) return;
     const idx=items.findIndex(it=>it.item_id===selId);
     if(idx<0) return;
-    const text=document.getElementById('mtText').value;
-    items[idx].memo=text; saveAll();
-    toast('改善項目の議事録を保存しました','ok');
-    gp('updateItem',{item_id:selId, memo:text});
+    const note=document.getElementById('mtText').value.trim();
+    if(!note){ toast('今回の議事録が空です'); return; }
+    const d=document.getElementById('mtDate').value||td();
+    const base=(items[idx].memo||'').trim();
+    const newMemo=base ? base+' / ['+d+'] '+note : '['+d+'] '+note;
+    items[idx].memo=newMemo; saveAll();
+    addItemToAgenda(selId);
+    document.getElementById('mtText').value='';
+    computePrevMt(); renderTaskMemo(); renderLeft();
+    toast('改善項目の議事録を追記しました','ok');
+    gp('updateItem',{item_id:selId, memo:newMemo});
     return;
   }
   if(mtMode!=='task' || !selTaskId) return;
