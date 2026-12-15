@@ -898,6 +898,12 @@ function confirmLeaveMemo(){
     const el=document.getElementById('mtText');
     if(el && el.value.trim()) return confirm('入力中の議事録が未保存です。破棄して移動しますか？\n（保存する場合は「キャンセル」を押し、💾保存してください）');
   }
+  if(mtMode==='item' && selId){
+    const el=document.getElementById('mtText');
+    const im=items.find(it=>it.item_id===selId);
+    const saved=(im&&im.memo)?im.memo:'';
+    if(el && el.value!==saved) return confirm('入力中の改善項目の議事録が未保存です。破棄して移動しますか？\n（保存する場合は「キャンセル」を押し、💾保存してください）');
+  }
   return true;
 }
 function switchToItemMode(fromUser){
@@ -907,7 +913,8 @@ function switchToItemMode(fromUser){
   document.getElementById('taskBanner').style.display='none';
   document.getElementById('taskEditCard').style.display='none';
   document.getElementById('mtCardLabel').textContent='📝 改善項目の議事録';
-  document.getElementById('mtText').value='';
+  const _im=items.find(it=>it.item_id===selId);
+  document.getElementById('mtText').value=(_im&&_im.memo)?_im.memo:'';
   document.getElementById('mtHistory').style.display='none';
   document.getElementById('mtNewLbl').style.display='none';
   document.getElementById('mtText').className='mta';
@@ -1044,6 +1051,16 @@ function deleteEntry(i){
 }
 
 function saveMemo(){
+  if(mtMode==='item'){
+    if(!selId) return;
+    const idx=items.findIndex(it=>it.item_id===selId);
+    if(idx<0) return;
+    const text=document.getElementById('mtText').value;
+    items[idx].memo=text; saveAll();
+    toast('改善項目の議事録を保存しました','ok');
+    gp('updateItem',{item_id:selId, memo:text});
+    return;
+  }
   if(mtMode!=='task' || !selTaskId) return;
   const note=document.getElementById('mtText').value.trim();
   if(!note){ toast('今回の議事録が空です'); return; }
