@@ -188,6 +188,12 @@
   .renkyu-row{cursor:pointer;}
   .renkyu-row:hover td{background:rgba(127,127,127,.12);}
   .renkyu-row.done td{opacity:.5;}
+  #renkyu-table th, #renkyu-table td:first-child{white-space:nowrap;}
+  .rk-import-box{margin:6px 0 12px;padding:10px 12px;border:1px dashed var(--border);border-radius:8px;font-size:13px;}
+  .rk-cand{display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border);}
+  .rk-cand:last-of-type{border-bottom:none;}
+  .rk-cand .rk-cand-name{font-weight:700;color:#ff6b6b;min-width:64px;}
+  .rk-cand .rk-cand-note{margin-left:auto;font-size:11px;color:var(--text-dim);}
   .renkyu-empty{color:var(--text-dim);font-size:13px;line-height:1.8;padding:12px 0;}
   .master-grid{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;}
   .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px;flex:1;min-width:300px;max-width:480px;}
@@ -378,6 +384,12 @@
         <input class="form-input" id="rk-start" type="date"> 〜 <input class="form-input" id="rk-end" type="date">
         <button class="btn btn-primary btn-sm" onclick="addRenkyu()">追加</button>
       </div>
+      <div class="form-row" style="align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-sm" onclick="document.getElementById('rk-pdf').click()">📄 出勤表PDFから読み取る</button>
+        <input type="file" id="rk-pdf" accept="application/pdf,.pdf" style="display:none;" onchange="importKinmuPdf(this)">
+        <span class="renkyu-note">毎年配られる「ナカシマ出勤表」のPDFを選ぶと、4日以上続く休みを探して候補に出します</span>
+      </div>
+      <div id="rk-import"></div>
       <table class="data-table" id="renkyu-table">
         <thead><tr><th>名称</th><th>期間</th><th>連休工事</th><th></th></tr></thead>
         <tbody></tbody>
@@ -682,6 +694,155 @@ async function deleteRenkyu(id){
   state.renkyu = state.renkyu.filter(x=>x.id!==id);
   saveState(); renderRenkyuTable(); renderCalendar();
   await sendAction('deleteEvent', {id});
+}
+// =====================================================
+//  出勤表PDF（毎年配られる「ナカシマ出勤表」）から連休を読み取る
+//  休日のマスは決まったオレンジ色で塗られているので、ページを画像にして
+//  各日付の数字のすぐ左右の色を見る。4日以上続く休みを連休の候補にする。
+//  PDFはこのパソコンの中だけで読む（どこにも送らない）。読み取り部品(pdf.js)だけをネットから読み込む。
+// =====================================================
+const PDFJS_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const RK_MIN_DAYS = 4;   // 普通の3連休は含めない
+let pdfjsPromise = null;
+let rkCandidates = [];
+function loadPdfJs(){
+  if(window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if(!pdfjsPromise) pdfjsPromise = new Promise((resolve, reject)=>{
+    const sc = document.createElement('script');
+    sc.src = PDFJS_BASE + 'pdf.min.js';
+    sc.onload = ()=>{ window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_BASE + 'pdf.worker.min.js'; resolve(window.pdfjsLib); };
+    sc.onerror = ()=>{ pdfjsPromise = null; reject(new Error('PDFを読むための部品を読み込めませんでした（インターネットにつながっているか確認してください）')); };
+    document.head.appendChild(sc);
+  });
+  return pdfjsPromise;
+}
+function ymdStr(d){return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;}
+async function readKinmuPdf(file){
+  const lib = await loadPdfJs();
+  const pdf = await lib.getDocument({data: await file.arrayBuffer()}).promise;
+  const page = await pdf.getPage(1);
+  const S = 2;
+  const vp = page.getViewport({scale:S});
+  const cv = document.createElement('canvas');
+  cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+  const ctx = cv.getContext('2d', {willReadFrequently:true});
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  await page.render({canvasContext:ctx, viewport:vp}).promise;
+  const tc = await page.getTextContent();
+
+  // 文字のかたまりを「空白区切りの1語」に分ける（位置は文字数の割合で近似）
+  const words = []; let allText = '';
+  tc.items.forEach(it=>{
+    const str = it.str || ''; if(!str.trim()) return;
+    allText += str + ' ';
+    const t = it.transform, size = Math.hypot(t[2], t[3]) || it.height || 10;
+    const re = /\S+/g; let mt;
+    while((mt = re.exec(str))){
+      const px0 = t[4] + it.width * mt.index / str.length;
+      const px1 = t[4] + it.width * (mt.index + mt[0].length) / str.length;
+      const [vx0, vy] = vp.convertToViewportPoint(px0, t[5]);
+      const [vx1] = vp.convertToViewportPoint(px1, t[5]);
+      words.push({t:mt[0], x0:Math.min(vx0,vx1), x1:Math.max(vx0,vx1), y:vy, size});
+    }
+  });
+  const ym = allText.match(/(20\d\d)\s*[(（]\s*令和/) || allText.match(/(20\d\d)\s*年/);
+  if(!ym) throw new Error('出勤表の年が読み取れませんでした');
+  const year0 = parseInt(ym[1]);
+
+  // 日付の数字（いちばん多い文字サイズ）と、月の見出し（それより大きい数字）を分ける
+  const numWords = words.filter(w=>/^\d{1,2}$/.test(w.t));
+  const sizeCount = {}; numWords.forEach(w=>{ const k = w.size.toFixed(1); sizeCount[k] = (sizeCount[k]||0) + 1; });
+  const daySize = parseFloat(Object.entries(sizeCount).sort((a,b)=>b[1]-a[1])[0][0]);
+  const heads = words.filter(w=>w.size > daySize*1.15 && /^(\d{1,2})(?!\d)/.test(w.t))
+    .map(w=>({m:parseInt(w.t), x:w.x0, y:w.y})).filter(h=>h.m>=1 && h.m<=12)
+    .sort((a,b)=>(Math.round(a.y/(5*S)) - Math.round(b.y/(5*S))) || (a.x - b.x));
+  if(heads.length < 12) throw new Error('出勤表の月の見出しが読み取れませんでした');
+  // 年: 先頭が12月なら前年から。月が戻ったら次の年
+  let yr = heads[0].m === 12 ? year0 - 1 : year0, prev = null;
+  heads.forEach(h=>{ if(prev !== null && h.m < prev) yr++; prev = h.m; h.yr = yr; });
+  heads.forEach(h=>{
+    const right = heads.filter(o=>Math.abs(o.y - h.y) < 5*S && o.x > h.x + 5*S).map(o=>o.x);
+    h.x2 = right.length ? Math.min(...right) - 5*S : h.x + 130*S;
+  });
+  const px = (x, y)=>{ const d = ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data; return [d[0], d[1], d[2]]; };
+  const isOrange = ([r,g,b])=> r > 225 && g > 185 && g < 235 && b > 150 && b < 210 && r - b > 30;
+
+  const seen = new Set(), off = new Set();
+  numWords.filter(w=>Math.abs(w.size - daySize) < 0.5).forEach(w=>{
+    const cx = (w.x0 + w.x1) / 2;
+    let blk = null;
+    heads.forEach(h=>{ if(cx >= h.x - 8*S && cx <= h.x2 && w.y > h.y && (!blk || h.y > blk.y)) blk = h; });
+    if(!blk) return;
+    const d = new Date(blk.yr, blk.m - 1, parseInt(w.t));
+    if(d.getMonth() !== blk.m - 1) return;
+    const key = ymdStr(d); seen.add(key);
+    const my = w.y - w.size * S * 0.35;   // 数字の高さの真ん中あたり
+    const votes = [px(w.x0 - 1.5*S, my), px(w.x1 + 1.5*S, my), px(cx, w.y - w.size*S*0.95)].filter(isOrange).length;
+    if(votes >= 2) off.add(key);
+  });
+  if(seen.size < 300) throw new Error('出勤表の日付が読み取れませんでした（ナカシマ出勤表のPDFか確認してください）');
+
+  // 続いている休みをまとめる
+  const days = [...off].sort(), runs = [];
+  days.forEach(k=>{
+    const last = runs[runs.length-1];
+    const nextOfLast = last && ymdStr(new Date(new Date(last.end+'T00:00:00').getTime() + 86400000));
+    if(last && nextOfLast === k) last.end = k; else runs.push({start:k, end:k});
+  });
+  const seenSorted = [...seen].sort();
+  return {year:year0, from:seenSorted[0], to:seenSorted[seenSorted.length-1], offDays:off.size,
+          renkyu: runs.filter(r=>renkyuDays(r) >= RK_MIN_DAYS).map(r=>({...r, name:guessRenkyuName(r)}))};
+}
+function guessRenkyuName(r){
+  const ms = new Set(); let newYear = false;
+  for(let d = new Date(r.start+'T00:00:00'); ymdStr(d) <= r.end; d.setDate(d.getDate()+1)){
+    ms.add(d.getMonth()+1); if(d.getMonth()===0 && d.getDate()===1) newYear = true;
+  }
+  if(newYear) return '年末年始';
+  if(ms.has(5) || ms.has(4)) return 'GW';
+  if(ms.has(8)) return 'お盆';
+  return '連休';
+}
+async function importKinmuPdf(input){
+  const file = input.files && input.files[0]; input.value = '';
+  if(!file) return;
+  const box = document.getElementById('rk-import');
+  box.innerHTML = '<div class="rk-import-box">⟳ 出勤表を読み取っています…</div>';
+  try{
+    const res = await readKinmuPdf(file);
+    rkCandidates = res.renkyu.map(r=>{
+      const same = (state.renkyu||[]).some(x=>x.start===r.start && x.end===r.end);
+      const overlap = !same && (state.renkyu||[]).some(x=>x.start<=r.end && x.end>=r.start);
+      return {...r, same, overlap};
+    });
+    const rows = rkCandidates.map((r,i)=>`<label class="rk-cand">
+        <input type="checkbox" id="rk-cand-${i}" ${r.same?'disabled':''} ${(!r.same && !r.overlap)?'checked':''}>
+        <span class="rk-cand-name">${esc(r.name)}</span>
+        <span>${mdw(r.start,true)}〜${mdw(r.end,true)}（${renkyuDays(r)}日間）</span>
+        <span class="rk-cand-note">${r.same ? '登録済み' : r.overlap ? '登録済みの連休と重なっています' : ''}</span></label>`).join('');
+    const canAdd = rkCandidates.some(r=>!r.same);
+    box.innerHTML = `<div class="rk-import-box">
+      <div class="renkyu-note" style="margin-bottom:6px;">${res.year}年の出勤表（${mdw(res.from,true)}〜${mdw(res.to,true)}）を読み取りました。
+        休み${res.offDays}日のうち、${RK_MIN_DAYS}日以上続く休みが${rkCandidates.length}か所ありました。名称は自動でつけています（登録後に直す場合は削除して登録し直してください）。</div>
+      ${rows || '<div class="renkyu-note">4日以上続く休みは見つかりませんでした。</div>'}
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">
+        <button class="btn btn-sm" onclick="document.getElementById('rk-import').innerHTML=''">やめる</button>
+        ${canAdd ? '<button class="btn btn-primary btn-sm" onclick="addRenkyuCandidates()">選んだ連休を登録</button>' : ''}
+      </div></div>`;
+  }catch(e){
+    box.innerHTML = `<div class="rk-import-box" style="color:#ff6b6b;">✗ ${esc(e.message || e)}<br><span class="renkyu-note">読み取れないときは、上の欄から手で登録してください。</span></div>`;
+  }
+}
+async function addRenkyuCandidates(){
+  const picks = rkCandidates.filter((r,i)=>{ const cb = document.getElementById('rk-cand-'+i); return cb && cb.checked && !r.same; });
+  if(!picks.length){ alert('登録する連休にチェックを入れてください'); return; }
+  document.getElementById('rk-import').innerHTML = '';
+  for(const c of picks){
+    const r = {id:'rk_'+uid(), name:c.name, start:c.start, end:c.end};
+    state.renkyu = [...(state.renkyu||[]), r];
+    saveState(); renderRenkyuTable(); renderCalendar();
+    await sendAction('addEvent', {id:r.id, dateType:'range', date:r.start, period:r.end, periodType:'', projId:'', typeId:RENKYU_TYPE, note:r.name, completed:false});
+  }
 }
 function renderRenkyuTable(){
   const tbody = document.querySelector('#renkyu-table tbody'); if(!tbody) return;
