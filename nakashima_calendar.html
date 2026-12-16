@@ -403,18 +403,13 @@
       <div class="modal-field">
         <label>年・月</label>
         <div style="display:flex;gap:8px;">
-          <select class="modal-select" id="ev-period-year" style="flex:1;"></select>
-          <select class="modal-select" id="ev-period-month" style="flex:1;"></select>
+          <select class="modal-select" id="ev-period-year" style="flex:1;" onchange="fillPeriodWeeks()"></select>
+          <select class="modal-select" id="ev-period-month" style="flex:1;" onchange="fillPeriodWeeks()"></select>
         </div>
       </div>
       <div class="modal-field">
-        <label>時期</label>
-        <select class="modal-select" id="ev-period">
-          <option value="joujun">上旬（1〜10日）</option>
-          <option value="chuujun">中旬（11〜20日）</option>
-          <option value="gejun">下旬（21日〜月末）</option>
-          <option value="matsubi">月末（最終週）</option>
-        </select>
+        <label>週（カレンダーの行・日曜はじまり）</label>
+        <select class="modal-select" id="ev-period"></select>
       </div>
     </div>
     <div class="modal-field">
@@ -447,13 +442,6 @@ const GAS_URL = 'https://script.google.com/macros/s/AKfycbz3ilXJ2O1JHv5IbrRPBsZI
 
 const COLORS = ['#4f7fff','#ff6b6b','#3ecf8e','#f7b731','#c678dd','#41c9e2','#fd79a8','#a0a0a0'];
 
-// 時期定義
-const PERIODS = {
-  joujun:  {label:'上旬',  days:[1,10],  bg:'rgba(62,207,142,.2)',  border:'#3ecf8e'},
-  chuujun: {label:'中旬',  days:[11,20], bg:'rgba(247,183,49,.2)',  border:'#f7b731'},
-  gejun:   {label:'下旬',  days:[21,31], bg:'rgba(198,120,221,.2)', border:'#c678dd'},
-  matsubi: {label:'月末',  days:[25,31], bg:'rgba(255,107,107,.2)', border:'#ff6b6b'},
-};
 
 // 初期従業員
 const DEFAULT_EMPLOYEES = [
@@ -726,11 +714,11 @@ function renderPeriodBars(grid, y, m, days, firstDow){
       bar.addEventListener('mouseenter', e => {
         const tipEl = document.getElementById('cal-tooltip');
         const [py,pm] = (ev.period||'').split('-');
-        const label = {joujun:'上旬',chuujun:'中旬',gejun:'下旬'}[ev.periodType]||'';
+        const label = isRange ? '' : periodWeekLabel(ev);
         tipEl.innerHTML = `
           <div class="tooltip-proj">${proj ? proj.name : '(案件なし)'}</div>
           <div class="tooltip-type">${type ? '🏷 '+type.name : ''}</div>
-          <div class="tooltip-note">📅 ${isRange ? rangeLabel(ev) : `${py}年${pm}月 ${label}`}</div>
+          <div class="tooltip-note">📅 ${isRange ? rangeLabel(ev) : label}</div>
           ${ev.note ? `<div class="tooltip-note">📝 ${ev.note}</div>` : '<div class="tooltip-note" style="color:var(--text-dim);">メモなし</div>'}`;
         const x = Math.min(e.clientX+12, window.innerWidth-320);
         const y2 = Math.max(e.clientY-80, 10);
@@ -948,15 +936,14 @@ function renderCalendar2Week(){
       (selP.length === 0 || selP.includes(ev.projId)));
     dayEvents.forEach(ev => cell.appendChild(buildEventPill(ev)));
 
-    // 時期指定イベント（2週間ビュー：各旬の最初の日にだけ横長バーを描く）
+    // 時期指定イベント（2週間ビュー：その週の最初の日にだけ横長バーを描く）
     const periodEvents = state.events.filter(ev =>
       ev.dateType === 'period' && isPeriodMatch(ev, y, m, d) &&
       (sel.length === 0 || sel.includes(ev.typeId)) &&
       (selP.length === 0 || selP.includes(ev.projId)));
     periodEvents.forEach(ev => {
-      // 上旬=1日、中旬=11日、下旬=21日 がこのセルかどうか
-      const firstDayMap = {joujun:1, chuujun:11, gejun:21};
-      const isFirstDay = d === firstDayMap[ev.periodType||'joujun'];
+      // その週の最初の日（週が前月から始まるときは1日）がこのセルかどうか
+      const isFirstDay = d === getWeekDayRange(y, m, getPeriodWeekIndex(ev.periodType, y, m)).startDay;
       const band = buildPeriodBand(ev, true, isFirstDay);
       if(band) cell.appendChild(band);
     });
@@ -984,21 +971,41 @@ function getWeekCount(y, m){
   return Math.ceil((firstDow + days) / 7);
 }
 
-// 旬→何週目に表示するか（0始まり）
+// 時期指定 → 何週目に表示するか（0始まり）
+// periodType は 'w1'〜'w6'（第1週〜第6週＝月カレンダーの行、日曜はじまり）
+// 以前の 上旬/中旬/下旬/月末（joujun/chuujun/gejun/matsubi）も、これまでと同じ週に読み替える
 function getPeriodWeekIndex(periodType, y, m){
+  y = Number(y); m = Number(m);
   const weeks = getWeekCount(y, m);
-  if(weeks >= 5){
-    // 5週以上 → 上旬=0週目,中旬=2週目,下旬=4週目
-    if(periodType === 'joujun')  return 0;
-    if(periodType === 'chuujun') return 2;
-    if(periodType === 'gejun')   return 4;
-  } else {
-    // 4週以下 → 上旬=0週目,中旬=1週目,下旬=3週目
-    if(periodType === 'joujun')  return 0;
-    if(periodType === 'chuujun') return 1;
-    if(periodType === 'gejun')   return 3;
-  }
+  const w = /^w(\d)$/.exec(periodType || '');
+  if(w) return Math.min(parseInt(w[1]), weeks) - 1;
+  if(periodType === 'matsubi') return weeks - 1;
+  if(periodType === 'chuujun') return weeks >= 5 ? 2 : 1;
+  if(periodType === 'gejun')   return weeks >= 5 ? 4 : 3;
   return 0;
+}
+
+// 表示用「2026年12月 第3週（12/13〜12/19）」
+function periodWeekLabel(ev){
+  const [y, m] = (ev.period || '').split('-').map(Number);
+  if(!y || !m) return '';
+  const i = getPeriodWeekIndex(ev.periodType, y, m);
+  const {startDay, endDay} = getWeekDayRange(y, m, i);
+  return `${y}年${m}月 第${i+1}週（${m}/${startDay}〜${m}/${endDay}）`;
+}
+
+// 予定登録画面の「週」の選択肢を、選んでいる年・月に合わせて作り直す
+function fillPeriodWeeks(keepIdx){
+  const y = parseInt(document.getElementById('ev-period-year').value);
+  const m = parseInt(document.getElementById('ev-period-month').value);
+  const sel = document.getElementById('ev-period');
+  const cur = keepIdx !== undefined ? keepIdx : Math.max(0, sel.selectedIndex);
+  const weeks = getWeekCount(y, m);
+  sel.innerHTML = Array.from({length:weeks}, (_, i) => {
+    const {startDay, endDay} = getWeekDayRange(y, m, i);
+    return `<option value="w${i+1}">第${i+1}週（${m}/${startDay}〜${m}/${endDay}）</option>`;
+  }).join('');
+  sel.selectedIndex = Math.min(cur, weeks - 1);
 }
 
 // 指定週のセル（日〜土）の日付範囲を返す
@@ -1030,7 +1037,7 @@ function isPeriodMatch(ev, y, m, d){
 // =====================================================
 //  期間バンド表示（時期指定イベント用・横長バー）
 //  月ビュー：各日のセルに通常ピルとして表示
-//  2週間ビュー：最初の日（上旬=1日、中旬=11日、下旬=21日）のセルだけに
+//  2週間ビュー：その週の最初の日のセルだけに
 //              セル幅いっぱいの横長バーを1本描く
 // =====================================================
 function buildPeriodBand(ev, is2week, isFirstDay){
@@ -1038,7 +1045,7 @@ function buildPeriodBand(ev, is2week, isFirstDay){
   const type = getType(ev.typeId);
   const color = type ? type.color : '#a0a0a0';
   const [py, pm] = (ev.period||'').split('-');
-  const periodLabel = {'joujun':'上旬','chuujun':'中旬','gejun':'下旬'}[ev.periodType] || '';
+  const periodLabel = periodWeekLabel(ev);
 
   // 2週間ビューは最初の日だけバーを描く（他の日はスキップ→nullを返す）
   if(is2week && !isFirstDay) return null;
@@ -1056,7 +1063,7 @@ function buildPeriodBand(ev, is2week, isFirstDay){
       <span style="width:10px;height:10px;border-radius:50%;background:${color};flex-shrink:0;display:inline-block;"></span>
       <span style="font-weight:700;">${proj ? proj.name : '(案件なし)'}</span>
       <span style="font-size:17px;opacity:.8;">${type ? type.name : ''}</span>
-      <span style="font-size:14px;opacity:.6;margin-left:auto;">${py}年${pm}月 ${periodLabel}</span>`;
+      <span style="font-size:14px;opacity:.6;margin-left:auto;">${periodLabel}</span>`;
   } else {
     el.className = 'event-pill';
     el.style.borderLeftColor = color;
@@ -1078,7 +1085,7 @@ function buildPeriodBand(ev, is2week, isFirstDay){
     tipEl.innerHTML = `
       <div class="tooltip-proj">${proj ? proj.name : '(案件なし)'}</div>
       <div class="tooltip-type">${type ? '🏷 '+type.name : ''}</div>
-      <div class="tooltip-note">📅 ${py}年${pm}月 ${periodLabel}</div>
+      <div class="tooltip-note">📅 ${periodLabel}</div>
       ${ev.note ? `<div class="tooltip-note">📝 ${ev.note}</div>` : '<div class="tooltip-note" style="color:var(--text-dim);font-size:11px;">メモなし</div>'}`;
     const x = Math.min(e.clientX + 12, window.innerWidth - 320);
     const y2 = Math.max(e.clientY - 80, 10);
@@ -1126,6 +1133,16 @@ function openEventModal(date, eventId){
   yearSel.value = now.getFullYear();
   monthSel.innerHTML = Array.from({length:12},(_,i)=>`<option value="${i+1}">${i+1}月</option>`).join('');
   monthSel.value = now.getMonth()+1;
+  // 日付をクリックして開いたときは、その日の月・週を時期指定の初期値にする
+  let weekIdx = 0;
+  if(date){
+    const [dy, dm, dd] = date.split('-').map(Number);
+    if(dy && dm && dd && [...yearSel.options].some(o => Number(o.value) === dy)){
+      yearSel.value = dy; monthSel.value = dm;
+      weekIdx = Math.floor((new Date(dy, dm-1, 1).getDay() + dd - 1) / 7);
+    }
+  }
+  fillPeriodWeeks(weekIdx);
 
   // 案件・種類のセレクト
   const projSel=document.getElementById('ev-proj');
@@ -1155,7 +1172,7 @@ function openEventModal(date, eventId){
       switchModalTab('period');
       const[y,m]=ev.period.split('-');
       yearSel.value=y; monthSel.value=parseInt(m);
-      document.getElementById('ev-period').value=ev.periodType||'joujun';
+      fillPeriodWeeks(getPeriodWeekIndex(ev.periodType, y, m));
     } else {
       switchModalTab('date');
       document.getElementById('ev-date').value=ev.date;
