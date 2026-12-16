@@ -188,12 +188,18 @@
   .renkyu-row{cursor:pointer;}
   .renkyu-row:hover td{background:rgba(127,127,127,.12);}
   .renkyu-row.done td{opacity:.5;}
-  #renkyu-table th, #renkyu-table td:first-child{white-space:nowrap;}
+  #renkyu-table th{white-space:nowrap;}
   .rk-import-box{margin:6px 0 12px;padding:10px 12px;border:1px dashed var(--border);border-radius:8px;font-size:13px;}
-  .rk-cand{display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border);}
-  .rk-cand:last-of-type{border-bottom:none;}
-  .rk-cand .rk-cand-name{font-weight:700;color:#ff6b6b;min-width:64px;}
-  .rk-cand .rk-cand-note{margin-left:auto;font-size:11px;color:var(--text-dim);}
+  .rk-cand{padding:6px 0;border-bottom:1px solid var(--border);}
+  .rk-cand-line{display:flex;gap:6px;align-items:center;margin:3px 0;}
+  .rk-cand .rk-cand-line + .rk-cand-line{padding-left:22px;}
+  .rk-cand-line .form-input{padding:4px 6px;font-size:13px;min-width:0;}
+  .rk-cand-line input[type=date]{flex:1;min-width:128px;}
+  .rk-cand-line .rk-cand-name{flex:none;width:120px;font-weight:700;color:#ff6b6b;}
+  .rk-cand-note{margin-left:auto;font-size:11px;color:var(--text-dim);}
+  .rk-cand-days{font-size:12px;color:var(--text-dim);white-space:nowrap;}
+  .rk-cand-days.bad{color:#ff6b6b;font-weight:700;}
+  #renkyu-table td.rk-edit-cell{white-space:normal;}
   .renkyu-empty{color:var(--text-dim);font-size:13px;line-height:1.8;padding:12px 0;}
   .master-grid{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;}
   .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px;flex:1;min-width:300px;max-width:480px;}
@@ -391,7 +397,7 @@
       </div>
       <div id="rk-import"></div>
       <table class="data-table" id="renkyu-table">
-        <thead><tr><th>名称</th><th>期間</th><th>連休工事</th><th></th></tr></thead>
+        <thead><tr><th>名称・期間</th><th>連休工事</th><th></th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
@@ -815,15 +821,22 @@ async function importKinmuPdf(input){
       const overlap = !same && (state.renkyu||[]).some(x=>x.start<=r.end && x.end>=r.start);
       return {...r, same, overlap};
     });
-    const rows = rkCandidates.map((r,i)=>`<label class="rk-cand">
-        <input type="checkbox" id="rk-cand-${i}" ${r.same?'disabled':''} ${(!r.same && !r.overlap)?'checked':''}>
-        <span class="rk-cand-name">${esc(r.name)}</span>
-        <span>${mdw(r.start,true)}〜${mdw(r.end,true)}（${renkyuDays(r)}日間）</span>
-        <span class="rk-cand-note">${r.same ? '登録済み' : r.overlap ? '登録済みの連休と重なっています' : ''}</span></label>`).join('');
+    const dis = r=>r.same ? 'disabled' : '';
+    const rows = rkCandidates.map((r,i)=>`<div class="rk-cand">
+        <div class="rk-cand-line">
+          <input type="checkbox" id="rk-cand-${i}" ${dis(r)} ${(!r.same && !r.overlap)?'checked':''}>
+          <input class="form-input rk-cand-name" id="rk-cand-name-${i}" value="${esc(r.name)}" maxlength="20" ${dis(r)} oninput="rkCandChanged(${i})">
+          <span class="rk-cand-days" id="rk-cand-d-${i}">${renkyuDays(r)}日間</span>
+          <span class="rk-cand-note" id="rk-cand-note-${i}">${r.same ? '登録済み' : r.overlap ? '登録済みの連休と重なっています' : ''}</span>
+        </div>
+        <div class="rk-cand-line">
+          <input class="form-input" type="date" id="rk-cand-s-${i}" value="${r.start}" ${dis(r)} oninput="rkCandChanged(${i})"> 〜
+          <input class="form-input" type="date" id="rk-cand-e-${i}" value="${r.end}" ${dis(r)} oninput="rkCandChanged(${i})">
+        </div></div>`).join('');
     const canAdd = rkCandidates.some(r=>!r.same);
     box.innerHTML = `<div class="rk-import-box">
       <div class="renkyu-note" style="margin-bottom:6px;">${res.year}年の出勤表（${mdw(res.from,true)}〜${mdw(res.to,true)}）を読み取りました。
-        休み${res.offDays}日のうち、${RK_MIN_DAYS}日以上続く休みが${rkCandidates.length}か所ありました。名称は自動でつけています（登録後に直す場合は削除して登録し直してください）。</div>
+        休み${res.offDays}日のうち、${RK_MIN_DAYS}日以上続く休みが${rkCandidates.length}か所ありました。名称と日付はここで直してから登録できます（登録後も下の表の「編集」で直せます）。</div>
       ${rows || '<div class="renkyu-note">4日以上続く休みは見つかりませんでした。</div>'}
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">
         <button class="btn btn-sm" onclick="document.getElementById('rk-import').innerHTML=''">やめる</button>
@@ -833,8 +846,25 @@ async function importKinmuPdf(input){
     box.innerHTML = `<div class="rk-import-box" style="color:#ff6b6b;">✗ ${esc(e.message || e)}<br><span class="renkyu-note">読み取れないときは、上の欄から手で登録してください。</span></div>`;
   }
 }
+function rkCandChanged(i){
+  const st = document.getElementById('rk-cand-s-'+i).value, en = document.getElementById('rk-cand-e-'+i).value;
+  const dEl = document.getElementById('rk-cand-d-'+i), note = document.getElementById('rk-cand-note-'+i);
+  const ok = st && en && en >= st;
+  dEl.textContent = ok ? renkyuDays({start:st, end:en}) + '日間' : '日付を確認';
+  dEl.classList.toggle('bad', !ok);
+  if(ok) note.textContent = (state.renkyu||[]).some(x=>x.start<=en && x.end>=st) ? '登録済みの連休と重なっています' : '';
+  document.getElementById('rk-cand-'+i).checked = true;   // 手直ししたものは登録する前提でチェック
+}
 async function addRenkyuCandidates(){
-  const picks = rkCandidates.filter((r,i)=>{ const cb = document.getElementById('rk-cand-'+i); return cb && cb.checked && !r.same; });
+  const picks = [];
+  for(let i = 0; i < rkCandidates.length; i++){
+    const cb = document.getElementById('rk-cand-'+i);
+    if(!cb || !cb.checked || rkCandidates[i].same) continue;
+    const name = document.getElementById('rk-cand-name-'+i).value.trim();
+    const start = document.getElementById('rk-cand-s-'+i).value, end = document.getElementById('rk-cand-e-'+i).value;
+    if(!name || !start || !end || end < start){ alert(`「${name || '名称なし'}」の名称と日付を確認してください（終了日は開始日以降）`); return; }
+    picks.push({name, start, end});
+  }
   if(!picks.length){ alert('登録する連休にチェックを入れてください'); return; }
   document.getElementById('rk-import').innerHTML = '';
   for(const c of picks){
@@ -844,17 +874,48 @@ async function addRenkyuCandidates(){
     await sendAction('addEvent', {id:r.id, dateType:'range', date:r.start, period:r.end, periodType:'', projId:'', typeId:RENKYU_TYPE, note:r.name, completed:false});
   }
 }
+let editingRenkyuId = null;
+function startRenkyuEdit(id){ editingRenkyuId = id; renderRenkyuTable(); }
+function cancelRenkyuEdit(){ editingRenkyuId = null; renderRenkyuTable(); }
+async function saveRenkyuEdit(id){
+  const r = (state.renkyu||[]).find(x=>x.id===id); if(!r) return;
+  const name = document.getElementById('rk-edit-name').value.trim();
+  const start = document.getElementById('rk-edit-s').value, end = document.getElementById('rk-edit-e').value;
+  if(!name){ alert('名称を入力してください'); return; }
+  if(!start || !end || end < start){ alert('日付を確認してください（終了日は開始日以降）'); return; }
+  if((state.renkyu||[]).some(x=>x.id!==id && x.start<=end && x.end>=start) && !confirm('ほかの連休と期間が重なっています。このまま保存しますか？')) return;
+  Object.assign(r, {name, start, end});
+  editingRenkyuId = null;
+  saveState(); renderRenkyuTable(); renderCalendar();
+  await sendAction('updateEvent', {id, dateType:'range', date:start, period:end, periodType:'', projId:'', typeId:RENKYU_TYPE, note:name, completed:false});
+}
+function renkyuEditRow(r, keep){
+  const v = keep || r;
+  return `<tr><td colspan="3" class="rk-edit-cell">
+    <div class="rk-cand-line"><input class="form-input rk-cand-name" id="rk-edit-name" value="${esc(v.name)}" maxlength="20">
+      <span style="margin-left:auto;"></span>
+      <button class="btn btn-sm" onclick="cancelRenkyuEdit()">取消</button>
+      <button class="btn btn-primary btn-sm" onclick="saveRenkyuEdit('${r.id}')">保存</button></div>
+    <div class="rk-cand-line">
+      <input class="form-input" type="date" id="rk-edit-s" value="${esc(v.start)}"> 〜
+      <input class="form-input" type="date" id="rk-edit-e" value="${esc(v.end)}">
+    </div></td></tr>`;
+}
 function renderRenkyuTable(){
   const tbody = document.querySelector('#renkyu-table tbody'); if(!tbody) return;
+  // 編集中に自動更新(60秒ごと)が来ても、入力途中の値を消さない
+  const keep = editingRenkyuId && document.getElementById('rk-edit-s')
+    ? {name:document.getElementById('rk-edit-name').value, start:document.getElementById('rk-edit-s').value, end:document.getElementById('rk-edit-e').value} : null;
   const list = renkyuList();
-  if(!list.length){ tbody.innerHTML = '<tr><td colspan="4" style="color:var(--text-dim);font-size:12px;">連休が未登録です</td></tr>'; return; }
+  if(!list.length){ tbody.innerHTML = '<tr><td colspan="3" style="color:var(--text-dim);font-size:12px;">連休が未登録です</td></tr>'; return; }
   const t = todayStr();
   tbody.innerHTML = list.map(r=>{
+    if(r.id === editingRenkyuId) return renkyuEditRow(r, keep);
     const n = renkyuKouji(r).length;
-    return `<tr${r.end<t?' style="opacity:.5"':''}><td>${esc(r.name)}</td>
-      <td style="white-space:nowrap;">${mdw(r.start,true)}〜${mdw(r.end,true)}</td>
+    return `<tr${r.end<t?' style="opacity:.5"':''}><td><div style="font-weight:700;white-space:nowrap;">${esc(r.name)}</div>
+      <div style="font-size:12px;color:var(--text-dim);">${mdw(r.start,true)}〜${mdw(r.end,true)}（${renkyuDays(r)}日間）</div></td>
       <td style="white-space:nowrap;">${n ? '工事 '+n+'件' : '—'}</td>
-      <td style="text-align:right;"><button class="del-btn" onclick="deleteRenkyu('${r.id}')">削除</button></td></tr>`;
+      <td style="text-align:right;white-space:nowrap;"><button class="btn btn-sm" style="margin-right:4px;" onclick="startRenkyuEdit('${r.id}')">編集</button><button class="del-btn" onclick="deleteRenkyu('${r.id}')">削除</button></td></tr>`;
   }).join('');
 }
 
