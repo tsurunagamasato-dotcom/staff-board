@@ -264,6 +264,17 @@
   .modal-tabs{display:flex;gap:4px;margin-bottom:14px;}
   .modal-tab{flex:1;padding:7px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--text-dim);font-size:13px;cursor:pointer;transition:all .15s;text-align:center;}
   .modal-tab.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:500;}
+  /* NAGRS案件の選択（予定モーダル・案件マスタ） */
+  .modal-select.proj-list{height:auto;padding:4px;margin-top:6px;}
+  .modal-select.proj-list option{padding:3px 4px;}
+  .proj-hint{font-size:11px;color:var(--text-dim);margin-top:4px;}
+  .nagrs-src{font-size:11px;color:var(--text-dim);margin:-6px 0 10px;}
+  .nagrs-results{max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;margin-bottom:14px;}
+  .nagrs-row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid var(--border);font-size:12px;}
+  .nagrs-row:last-child{border-bottom:none;}
+  .nagrs-row .nm{flex:1;min-width:0;}
+  .nagrs-row .sub{display:block;font-size:10px;color:var(--text-dim);}
+  .nagrs-row .done{font-size:11px;color:var(--success);white-space:nowrap;}
   /* 時期色帯 */
   .period-band{border-radius:3px;padding:3px 6px;margin-bottom:2px;font-size:11px;font-weight:600;opacity:.9;}
 
@@ -360,6 +371,13 @@
       <div class="form-row">
         <input class="form-input" id="proj-input" placeholder="案件名を入力" maxlength="40">
         <button class="btn btn-primary btn-sm" onclick="addProject()">追加</button>
+      </div>
+      <div id="nagrs-pick" style="display:none;">
+        <div class="form-row">
+          <input class="form-input" id="nagrs-search" placeholder="NAGRSの案件を検索（仕掛No・品名・客先）" oninput="renderNagrsResults()">
+        </div>
+        <div class="nagrs-src" id="nagrs-src"></div>
+        <div class="nagrs-results" id="nagrs-results"></div>
       </div>
       <table class="data-table" id="proj-table">
         <thead><tr><th>案件名</th><th></th></tr></thead>
@@ -482,7 +500,9 @@
     </div>
     <div class="modal-field">
       <label>案件</label>
-      <select class="modal-select" id="ev-proj"></select>
+      <input class="modal-input" id="ev-proj-search" placeholder="仕掛No・品名・客先で検索" autocomplete="off" oninput="fillProjSelect()">
+      <select class="modal-select proj-list" id="ev-proj" size="7"></select>
+      <div class="proj-hint" id="ev-proj-hint"></div>
     </div>
     <div class="modal-field">
       <label>イベント種類</label>
@@ -507,6 +527,10 @@
 // =====================================================
 // ※ 新しいスプレッドシート＋GASのURLに差し替えてください
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbz3ilXJ2O1JHv5IbrRPBsZIGrlBk2J_JcdrOXDFAR-T0zepXh46ZdnD9RI7adJGYwI6oA/exec';
+
+// ※ NAGRS案件一覧（専用のGAS。読むだけ）。生産負荷管理の夜間更新(毎晩22時)が一覧を送っている。
+//   空のときは案件は従来どおり手入力のみ。購買課の予定データ(GAS_URL)とは別物。
+const NAGRS_URL = 'https://script.google.com/macros/s/AKfycbwny98fkiCB7dLb9ZmVDOhSYq1HciEj4wuznoY0iiTH7R1hIzmutJWfQ2VB4kh104L5Ig/exec';
 
 const COLORS = ['#4f7fff','#ff6b6b','#3ecf8e','#f7b731','#c678dd','#41c9e2','#fd79a8','#a0a0a0'];
 
@@ -556,6 +580,154 @@ function projNameToId(name){return 'proj_'+name;}
 function pad(n){return String(n).padStart(2,'0');}
 function daysInMonth(y,m){return new Date(y,m,0).getDate();}
 function getProject(id){return state.projects.find(p=>p.id===id);}
+
+// =====================================================
+//  NAGRS案件（専用GASから読む。前回分はこのパソコンに覚えておき、すぐ使えるようにする）
+//  登録済みかどうかは「案件名が同じ仕掛Noで始まるか」で判定する
+//  （手入力の「1251203～ CPDﾗｲﾝ」なども同じ案件として扱う）
+// =====================================================
+const NAGRS_CACHE_KEY = 'kobai_nagrs_v1';
+const NAGRS_PICK_PREFIX = 'nagrs:';
+let NAGRS = null;
+if(NAGRS_URL){
+  try{ const c = JSON.parse(localStorage.getItem(NAGRS_CACHE_KEY)); if(c && Array.isArray(c.projects) && c.projects.length) NAGRS = c; }catch{}
+}
+async function loadNagrsProjects(){
+  if(!NAGRS_URL) return;
+  try{
+    const res = await fetch(NAGRS_URL + '?t=' + Date.now(), {redirect:'follow'});
+    const j = JSON.parse(await res.text());
+    if(j.status !== 'ok' || !Array.isArray(j.projects) || !j.projects.length) return;
+    NAGRS = {generatedAt: String(j.generatedAt||''),
+             projects: j.projects.map(p=>({no:String(p.no), name:String(p.name||''), plant:String(p.plant||''), noki:String(p.noki||'')}))};
+    try{ localStorage.setItem(NAGRS_CACHE_KEY, JSON.stringify(NAGRS)); }catch{}
+    renderNagrsResults();
+    if(document.getElementById('event-modal').classList.contains('show')) fillProjSelect();
+  }catch(e){ /* 読めなくても手入力で使える */ }
+}
+function nagrsLabel(np){return `${np.no} ${np.name}`;}
+function nagrsSub(np){
+  return [np.plant, np.noki && ('納期 '+np.noki.replace(/-/g,'/'))].filter(Boolean).join('／');
+}
+function findProjectByNo(no){
+  return state.projects.find(p=>String(p.name).startsWith(no) && !/\d/.test(String(p.name).charAt(no.length)));
+}
+function nagrsMatch(np, q){
+  if(!q) return true;
+  const hay=(np.no+' '+np.name+' '+(np.plant||'')).toLowerCase();
+  return q.toLowerCase().split(/\s+/).filter(Boolean).every(w=>hay.includes(w));
+}
+// 検索なしで出す「最近の案件」: 社内(9始まり)を除き、納期が90日前以降のもの
+function nagrsRecent(np){
+  if(np.no.startsWith('9')) return false;
+  if(!np.noki) return true;
+  return new Date(np.noki) >= new Date(Date.now()-90*86400000);
+}
+function nagrsCandidates(q, limit){
+  if(!NAGRS) return [];
+  return NAGRS.projects
+    .filter(np=> q ? nagrsMatch(np,q) : nagrsRecent(np))
+    .sort((a,b)=>(a.no.startsWith('9')-b.no.startsWith('9')) || b.no.localeCompare(a.no))  // 社内(9始まり)は後ろ
+    .slice(0, limit);
+}
+// NAGRS案件を案件マスタに登録（登録済みならそれを返す）
+async function ensureNagrsProject(no){
+  const hit=findProjectByNo(no);
+  if(hit) return hit;
+  const np=NAGRS && NAGRS.projects.find(x=>x.no===no);
+  if(!np) return null;
+  const name=nagrsLabel(np);
+  const p={id:projNameToId(name), name};
+  state.projects.push(p);
+  saveState();
+  await sendAction('addProject', p);
+  return p;
+}
+// 案件の選択リスト: 登録済みの案件 ＋ まだ登録していないNAGRS案件（選んで保存すると自動登録）
+function fillProjSelect(keepId){
+  const sel=document.getElementById('ev-proj');
+  const q=document.getElementById('ev-proj-search').value.trim();
+  const cur=keepId!==undefined ? keepId : sel.value;
+  sel.innerHTML='';
+  const regGroup=document.createElement('optgroup');
+  regGroup.label='登録済みの案件';
+  state.projects
+    .filter(p=>!q || q.toLowerCase().split(/\s+/).every(w=>String(p.name).toLowerCase().includes(w)) || p.id===keepId)
+    .forEach(p=>{
+      const o=document.createElement('option');
+      o.value=p.id; o.textContent=p.name;
+      regGroup.appendChild(o);
+    });
+  if(regGroup.children.length) sel.appendChild(regGroup);
+  const nagrs=nagrsCandidates(q, q?100:150).filter(np=>!findProjectByNo(np.no));
+  if(nagrs.length){
+    const g=document.createElement('optgroup');
+    g.label='NAGRSの案件（選んで保存すると案件マスタに自動登録）';
+    nagrs.forEach(np=>{
+      const o=document.createElement('option');
+      o.value=NAGRS_PICK_PREFIX+np.no;
+      const sub=nagrsSub(np);
+      o.textContent=nagrsLabel(np)+(sub?'　（'+sub+'）':'');
+      g.appendChild(o);
+    });
+    sel.appendChild(g);
+  }
+  if(!sel.options.length){
+    const o=document.createElement('option');
+    o.value=''; o.textContent=q?'該当する案件がありません':'案件を登録してください';
+    sel.appendChild(o);
+  }
+  if(cur && Array.from(sel.options).some(o=>o.value===cur)) sel.value=cur;
+  else if(sel.options.length===1 && sel.options[0].value) sel.value=sel.options[0].value;
+  document.getElementById('ev-proj-hint').textContent = NAGRS
+    ? `NAGRS日程表の案件 ${NAGRS.projects.length}件から検索できます（${String(NAGRS.generatedAt).slice(0,10)} 時点）`
+    : '';
+}
+// 案件マスタ: NAGRSの案件を検索して1クリックで登録
+function renderNagrsResults(){
+  const wrap=document.getElementById('nagrs-pick');
+  if(!wrap) return;
+  if(!NAGRS){ wrap.style.display='none'; return; }
+  wrap.style.display='';
+  const q=document.getElementById('nagrs-search').value.trim();
+  document.getElementById('nagrs-src').textContent =
+    `NAGRS日程表 ${NAGRS.projects.length}件（${String(NAGRS.generatedAt).replace('T',' ').slice(0,16)} 時点・毎晩22時に更新）`
+    + (q ? '' : '　※検索しないときは最近の案件を表示');
+  const box=document.getElementById('nagrs-results');
+  box.innerHTML='';
+  const list=nagrsCandidates(q, q?100:40);
+  if(!list.length){
+    box.innerHTML='<div class="nagrs-row" style="color:var(--text-dim);">該当する案件がありません</div>';
+    return;
+  }
+  list.forEach(np=>{
+    const row=document.createElement('div');
+    row.className='nagrs-row';
+    const nm=document.createElement('span');
+    nm.className='nm';
+    nm.textContent=nagrsLabel(np);
+    const sub=document.createElement('span');
+    sub.className='sub';
+    sub.textContent=nagrsSub(np);
+    nm.appendChild(sub);
+    row.appendChild(nm);
+    if(findProjectByNo(np.no)){
+      const d=document.createElement('span');
+      d.className='done'; d.textContent='✓ 登録済み';
+      row.appendChild(d);
+    } else {
+      const b=document.createElement('button');
+      b.className='btn btn-primary btn-sm'; b.textContent='追加';
+      b.addEventListener('click', async()=>{
+        b.disabled=true;
+        await ensureNagrsProject(np.no);
+        renderMaster(); renderCalendar();
+      });
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  });
+}
 function getType(id){return state.types.find(t=>t.id===id);}
 
 function saveState(){localStorage.setItem('nim_sched_v1', JSON.stringify({state,baseMonth}));}
@@ -1570,9 +1742,8 @@ function openEventModal(date, eventId){
   fillPeriodWeeks(weekIdx);
 
   // 案件・種類のセレクト
-  const projSel=document.getElementById('ev-proj');
-  projSel.innerHTML=state.projects.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')
-    || '<option value="">案件を登録してください</option>';
+  document.getElementById('ev-proj-search').value='';
+  fillProjSelect();
   const typeSel=document.getElementById('ev-type');
   typeSel.innerHTML=state.types.map(t=>`<option value="${t.id}">${t.name}</option>`).join('');
 
@@ -1580,7 +1751,7 @@ function openEventModal(date, eventId){
     const ev=state.events.find(e=>e.id===eventId);
     document.getElementById('event-modal-title').textContent='予定を編集';
     document.getElementById('ev-note').value=ev.note||'';
-    document.getElementById('ev-proj').value=ev.projId;
+    fillProjSelect(ev.projId);
     document.getElementById('ev-type').value=ev.typeId;
     document.getElementById('ev-delete').style.display='';
     // 完了ボタン表示・状態反映
@@ -1617,7 +1788,11 @@ function openEventModal(date, eventId){
 function closeEventModal(){document.getElementById('event-modal').classList.remove('show');editingEventId=null;}
 
 async function saveEvent(){
-  const projId=document.getElementById('ev-proj').value;
+  let projId=document.getElementById('ev-proj').value;
+  if(projId.startsWith(NAGRS_PICK_PREFIX)){
+    const p=await ensureNagrsProject(projId.slice(NAGRS_PICK_PREFIX.length));
+    projId=p ? p.id : '';
+  }
   const typeId=document.getElementById('ev-type').value;
   const note=document.getElementById('ev-note').value.trim();
   if(!projId){alert('案件を選択してください（マスタ管理で登録できます）');return;}
@@ -1748,6 +1923,7 @@ async function saveAbsences(){
 //  マスタ管理
 // =====================================================
 function renderMaster(){
+  renderNagrsResults();
   renderProjTable();
   renderTypeTable();
   renderRenkyuTable();
@@ -2084,6 +2260,7 @@ renderCalendar();
 renderMaster();
 // ② GASから最新を取得してバックグラウンドで反映
 autoLoadFromGAS();
+loadNagrsProjects();   // NAGRS案件一覧（あれば）
 // ③ 60秒ごとに自動更新（他の人の変更を取り込む）
 startAutoRefresh();
 </script>
